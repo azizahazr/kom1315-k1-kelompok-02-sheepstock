@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
 import { createAuditLog } from '@/lib/audit'
+import { requireAuth, requireRole } from '@/lib/auth-guard'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 
 // Type definition for Profile
@@ -18,113 +19,107 @@ export type UserProfile = {
     referral_code?: string | null;
 }
 
-export async function getEffectiveUserId(): Promise<string> {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("Akses ditolak")
+/**
+ * Role yang boleh DITETAPKAN lewat aplikasi (whitelist).
+ * 'admin' dan 'owner' sengaja tidak ada: mencegah privilege escalation.
+ */
+const ASSIGNABLE_ROLES = ['staff', 'inactive']
 
-    const { data: profile } = await supabase
-        .from('profiles')
-        .select('role, owner_id')
-        .eq('id', user.id)
-        .single()
+/** Hanya akun dengan role ini yang boleh diubah atau dihapus lewat aplikasi. */
+const MANAGEABLE_TARGET_ROLES = ['staff', 'inactive']
 
-    if (profile?.role === 'staff' && profile.owner_id) {
-        return profile.owner_id
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function assertUuid(value: string, label: string) {
+    if (typeof value !== 'string' || !UUID_REGEX.test(value)) {
+        throw new Error(`${label} tidak valid.`)
     }
-    return user.id
+}
+
+/**
+ * ID pemilik peternakan (batas tenant).
+ * owner/admin: ID sendiri. staff: ID owner-nya.
+ */
+export async function getEffectiveUserId(): Promise<string> {
+    const ctx = await requireAuth()
+    return ctx.effectiveUserId
 }
 
 export async function getOwnerReferralCode(): Promise<string | null> {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return null
+    try {
+        const ctx = await requireAuth()
+        const supabase = await createClient()
 
-    const { data: profile } = await supabase
-        .from('profiles')
-        .select('referral_code')
-        .eq('id', user.id)
-        .single()
+        const { data: profile } = await supabase
+            .from('profiles')
+            .select('referral_code')
+            .eq('id', ctx.userId)
+            .single()
 
-    return profile?.referral_code || null
+        return profile?.referral_code || null
+    } catch {
+        return null
+    }
 }
 
 export async function getAllProfiles(): Promise<UserProfile[]> {
+    const ctx = await requireRole(['owner', 'admin'])
     const supabase = await createClient()
 
-    // Ambil data user yang sedang login untuk ngecek akses
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("Akses ditolak")
+    let profiles: any[] = []
 
-    const { data: currentUserProfile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
-
-    if (currentUserProfile?.role !== 'owner' && currentUserProfile?.role !== 'admin') {
-        throw new Error("Anda tidak memiliki akses ke halaman ini.")
-    }
-
-    let profiles: any[] = [];
-    
-    if (currentUserProfile?.role === 'owner') {
-        // Owner hanya bisa melihat diri sendiri dan staff mereka
+    if (ctx.role === 'owner') {
+        // Owner hanya bisa melihat diri sendiri dan staff miliknya
         const { data: viewData, error: viewError } = await supabase
             .from('profiles_last_seen')
             .select('*')
-            .or(`id.eq.${user.id},owner_id.eq.${user.id}`)
-            .order('created_at', { ascending: false });
+            .or(`id.eq.${ctx.userId},owner_id.eq.${ctx.userId}`)
+            .order('created_at', { ascending: false })
 
         if (!viewError && viewData) {
-            profiles = viewData;
+            profiles = viewData
         } else {
             const { data: tableData } = await supabase
                 .from('profiles')
                 .select('*')
-                .or(`id.eq.${user.id},owner_id.eq.${user.id}`)
-                .order('created_at', { ascending: false });
-            profiles = tableData || [];
+                .or(`id.eq.${ctx.userId},owner_id.eq.${ctx.userId}`)
+                .order('created_at', { ascending: false })
+            profiles = tableData || []
         }
     } else {
         // Admin platform melihat semuanya
         const { data: viewData, error: viewError } = await supabase
             .from('profiles_last_seen')
             .select('*')
-            .order('created_at', { ascending: false });
+            .order('created_at', { ascending: false })
 
         if (!viewError && viewData) {
-            profiles = viewData;
+            profiles = viewData
         } else {
             const { data: tableData } = await supabase
                 .from('profiles')
                 .select('*')
-                .order('created_at', { ascending: false });
-            profiles = tableData || [];
+                .order('created_at', { ascending: false })
+            profiles = tableData || []
         }
     }
 
-    return profiles;
+    return profiles
 }
 
 export async function updateUserRole(targetUserId: string, newRole: string) {
+    const ctx = await requireRole(['owner', 'admin'])
     const supabase = await createClient()
 
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("Akses ditolak")
+    assertUuid(targetUserId, 'ID pengguna')
 
-    const { data: currentUserProfile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
-
-    if (currentUserProfile?.role !== 'owner' && currentUserProfile?.role !== 'admin') {
-        throw new Error("Hanya owner atau admin yang dapat mengubah peran pegawai.")
+    // Whitelist role: tidak boleh menetapkan admin/owner lewat aplikasi
+    if (!ASSIGNABLE_ROLES.includes(newRole)) {
+        throw new Error("Role tidak valid. Role yang dapat ditetapkan hanya 'staff' atau 'inactive'.")
     }
 
-    if (targetUserId === user.id) {
-        throw new Error("Anda tidak dapat mengubah role Anda sendiri.")
+    if (targetUserId === ctx.userId) {
+        throw new Error('Anda tidak dapat mengubah role Anda sendiri.')
     }
 
     // Ambil data sebelum update untuk log audit
@@ -134,29 +129,41 @@ export async function updateUserRole(targetUserId: string, newRole: string) {
         .eq('id', targetUserId)
         .single()
 
-    // Jika owner, pastikan target adalah staff milik owner tersebut
-    if (currentUserProfile?.role === 'owner' && oldProfile?.owner_id !== user.id) {
-        throw new Error("Anda hanya dapat mengelola staf peternakan Anda sendiri.")
+    if (!oldProfile) {
+        throw new Error('Pengguna tidak ditemukan.')
     }
 
-    // Update role and force return data to verify
-    const { data: updatedProfile, error } = await supabase
+    // Hanya akun staf yang boleh diubah perannya (owner/admin tidak dapat diubah dari sini)
+    if (!MANAGEABLE_TARGET_ROLES.includes(oldProfile.role)) {
+        throw new Error('Hanya akun staf yang dapat diubah perannya.')
+    }
+
+    // Owner hanya boleh mengelola staf miliknya sendiri
+    if (ctx.role === 'owner' && oldProfile.owner_id !== ctx.userId) {
+        throw new Error('Anda hanya dapat mengelola staf peternakan Anda sendiri.')
+    }
+
+    let updateQuery = supabase
         .from('profiles')
         .update({ role: newRole })
         .eq('id', targetUserId)
-        .select()
-        .single()
 
-    if (error || !updatedProfile) {
-        console.error("Gagal mengubah role:", error)
-        throw new Error("Gagal mengubah role pegawai. Pastikan Anda punya izin.")
+    // Defense in depth: batasi juga di level query
+    if (ctx.role === 'owner') {
+        updateQuery = updateQuery.eq('owner_id', ctx.userId)
     }
 
-    // Log the change
+    const { data: updatedProfile, error } = await updateQuery.select().single()
+
+    if (error || !updatedProfile) {
+        console.error('Gagal mengubah role:', error)
+        throw new Error('Gagal mengubah role pegawai. Pastikan Anda punya izin.')
+    }
+
     await createAuditLog(
-        "UPDATE",
-        "profiles",
-        `Mengubah role dari ${oldProfile?.role} menjadi ${newRole} untuk user ${oldProfile?.name}`,
+        'UPDATE',
+        'profiles',
+        `Mengubah role dari ${oldProfile.role} menjadi ${newRole} untuk user ${oldProfile.name}`,
         targetUserId,
         oldProfile,
         updatedProfile
@@ -167,23 +174,13 @@ export async function updateUserRole(targetUserId: string, newRole: string) {
 }
 
 export async function deleteUserProfile(targetUserId: string) {
+    const ctx = await requireRole(['owner', 'admin'])
     const supabase = await createClient()
 
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("Akses ditolak")
+    assertUuid(targetUserId, 'ID pengguna')
 
-    const { data: currentUserProfile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
-
-    if (currentUserProfile?.role !== 'owner' && currentUserProfile?.role !== 'admin') {
-        throw new Error("Hanya owner atau admin yang dapat menghapus pegawai.")
-    }
-
-    if (targetUserId === user.id) {
-        throw new Error("Anda tidak dapat menghapus akun Anda sendiri.")
+    if (targetUserId === ctx.userId) {
+        throw new Error('Anda tidak dapat menghapus akun Anda sendiri.')
     }
 
     // Ambil data sebelum delete untuk log audit
@@ -193,27 +190,42 @@ export async function deleteUserProfile(targetUserId: string) {
         .eq('id', targetUserId)
         .single()
 
-    // Jika owner, pastikan target adalah staff milik owner tersebut atau profil tanpa owner (orphan)
-    if (currentUserProfile?.role === 'owner' && oldProfile?.owner_id !== null && oldProfile?.owner_id !== user.id) {
-        throw new Error("Anda hanya dapat menghapus staf peternakan Anda sendiri.")
+    if (!oldProfile) {
+        throw new Error('Pengguna tidak ditemukan.')
     }
 
-    // Hapus profile
-    const { error } = await supabase
+    // Akun owner/admin tidak boleh dihapus lewat aplikasi
+    if (!MANAGEABLE_TARGET_ROLES.includes(oldProfile.role)) {
+        throw new Error('Hanya akun staf yang dapat dihapus.')
+    }
+
+    // Owner hanya boleh menghapus staf miliknya sendiri.
+    // Profil tanpa owner (orphan) TIDAK lagi boleh dihapus owner: hanya admin.
+    if (ctx.role === 'owner' && oldProfile.owner_id !== ctx.userId) {
+        throw new Error('Anda hanya dapat menghapus staf peternakan Anda sendiri.')
+    }
+
+    let deleteQuery = supabase
         .from('profiles')
         .delete()
         .eq('id', targetUserId)
 
-    if (error) {
-        console.error("Gagal menghapus pegawai:", error)
-        throw new Error("Gagal menghapus pegawai dari sistem.")
+    // Defense in depth: batasi juga di level query
+    if (ctx.role === 'owner') {
+        deleteQuery = deleteQuery.eq('owner_id', ctx.userId)
     }
 
-    // Log the change
+    const { error } = await deleteQuery
+
+    if (error) {
+        console.error('Gagal menghapus pegawai:', error)
+        throw new Error('Gagal menghapus pegawai dari sistem.')
+    }
+
     await createAuditLog(
-        "DELETE",
-        "profiles",
-        `Menghapus pegawai ${oldProfile?.name} dari sistem`,
+        'DELETE',
+        'profiles',
+        `Menghapus pegawai ${oldProfile.name} dari sistem`,
         targetUserId,
         oldProfile,
         null
@@ -229,78 +241,74 @@ export async function createStaffAccount(
     phone: string | null,
     password: string
 ) {
+    // Hanya owner yang punya peternakan; staf baru selalu menjadi milik owner pemanggil
+    const ctx = await requireRole(['owner'])
     const supabase = await createClient()
 
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("Akses ditolak")
+    const cleanName = (name || '').trim()
+    const cleanEmail = (email || '').trim().toLowerCase()
 
-    const { data: currentUserProfile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
-
-    if (currentUserProfile?.role !== 'owner' && currentUserProfile?.role !== 'admin') {
-        throw new Error("Hanya owner atau admin yang dapat membuat akun staf langsung.")
+    if (!cleanName) {
+        throw new Error('Nama staf wajib diisi.')
     }
-
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Format email tidak valid.')
+    }
     if (!password || password.length < 6) {
-        throw new Error("Kata sandi minimal 6 karakter.")
+        throw new Error('Kata sandi minimal 6 karakter.')
     }
 
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
     if (!serviceRoleKey) {
-        throw new Error("Server belum dikonfigurasi untuk membuat akun staf. Hubungi administrator (SUPABASE_SERVICE_ROLE_KEY tidak ditemukan).")
+        throw new Error('Server belum dikonfigurasi untuk membuat akun staf. Hubungi administrator.')
     }
 
-    // Gunakan admin client dengan service role key
-    // Ini memungkinkan pembuatan user yang langsung terverifikasi tanpa konfirmasi email
+    // Admin client (service role) hanya dipakai di sini, setelah requireRole(['owner']) lolos.
     const adminSupabase = createSupabaseClient(
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
         serviceRoleKey
     )
 
     const { data, error: createError } = await adminSupabase.auth.admin.createUser({
-        email,
+        email: cleanEmail,
         password,
-        email_confirm: true, // <-- langsung terverifikasi, bisa login tanpa cek email
+        email_confirm: true,
         user_metadata: {
-            full_name: name,
+            full_name: cleanName,
             role: 'staff_direct',
-            owner_id: user.id
+            owner_id: ctx.userId
         }
     })
 
     if (createError || !data?.user) {
-        const msg = createError?.message || "Gagal membuat akun staf."
-        // Handle common error
+        const msg = createError?.message || 'Gagal membuat akun staf.'
         if (msg.includes('already been registered') || msg.includes('already exists')) {
-            throw new Error("Email sudah terdaftar. Gunakan email lain.")
+            throw new Error('Email sudah terdaftar. Gunakan email lain.')
         }
-        throw new Error(msg)
+        console.error('Gagal membuat akun staf:', createError)
+        throw new Error('Gagal membuat akun staf.')
     }
 
     // Update profil untuk nama lengkap dan nomor telepon
     const { error: profileError } = await supabase
         .from('profiles')
         .update({
-            name: name,
+            name: cleanName,
             phone: phone || null
         })
         .eq('id', data.user.id)
 
     if (profileError) {
-        console.error("Gagal memperbarui info profil staf:", profileError)
+        console.error('Gagal memperbarui info profil staf:', profileError)
     }
 
-    // Log audit
     await createAuditLog(
-        "CREATE",
-        "profiles",
-        `Membuat akun staf baru: ${name} (${email})`,
+        'CREATE',
+        'profiles',
+        `Membuat akun staf baru: ${cleanName} (${cleanEmail})`,
         data.user.id,
         null,
-        { id: data.user.id, name, role: 'staff', owner_id: user.id, phone }
+        { id: data.user.id, name: cleanName, role: 'staff', owner_id: ctx.userId, phone }
     )
 
     revalidatePath('/settings/users')
