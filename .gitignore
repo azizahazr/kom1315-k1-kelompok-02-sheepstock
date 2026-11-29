@@ -52,3 +52,5 @@ walkthrough_*.md
 task.md
 *.sql
 /sql/
+
+!docs/03_cryptography_key_management.md
