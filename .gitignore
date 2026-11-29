@@ -42,15 +42,21 @@ yarn-error.log*
 next-env.d.ts
 
 
-# Docs
+# Docs (ignore scratch notes; allow final report, diagrams, and module docs)
 docs/*.md
+docs/*.json
+docs/*.docx
 !docs/PROJECT_CONTEXT.md
+!docs/01_authentication.md
+!docs/02_authorization_rbac.md
+!docs/03_cryptography_key_management.md
+!docs/04_accounting_digital_signature.md
+
+# Local packaging folder for teammates
+/team-packages/
 
 # AI Assistant artifacts
 implementation_*.md
 walkthrough_*.md
 task.md
-*.sql
 /sql/
-
-!docs/03_cryptography_key_management.md
