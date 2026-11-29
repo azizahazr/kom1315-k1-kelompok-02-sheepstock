@@ -141,8 +141,8 @@ npm run build
 
 ## Laporan Akhir & Dokumentasi Modul
 
-- **Laporan Teknis Akhir (PDF):** `docs/[nama-file-laporan-akhir].pdf` *(placeholder — sedang difinalisasi dan akan diunggah ke folder `docs/`)*
-- **Slide Presentasi (13 Slide):** `docs/[nama-file-presentasi].pptx` *(placeholder — sedang difinalisasi dan akan diunggah ke folder `docs/`)*
+- **Laporan Teknis Akhir:** `docs/[nama-file-laporan-akhir].pdf` *(sedang difinalisasi dan akan diunggah ke folder `docs/`)*
+- **Slide Presentasi:** `docs/PPT_KELOMPOK2_KOM1315.pdf`
 - **Dokumentasi Modul Keamanan:**
   - [`docs/01_authentication.md`](docs/01_authentication.md)
   - [`docs/03_cryptography_key_management.md`](docs/03_cryptography_key_management.md)
