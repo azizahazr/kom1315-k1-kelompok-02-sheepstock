@@ -141,7 +141,7 @@ npm run build
 
 ## Laporan Akhir & Dokumentasi Modul
 
-- **Laporan Teknis Akhir:** `docs/[nama-file-laporan-akhir].pdf` *(sedang difinalisasi dan akan diunggah ke folder `docs/`)*
+- **Laporan Teknis Akhir:** `docs/Laporan Akhir Desain Keamanan Sistem SheepStock.pdf`
 - **Slide Presentasi:** `docs/PPT_KELOMPOK2_KOM1315.pdf`
 - **Dokumentasi Modul Keamanan:**
   - [`docs/01_authentication.md`](docs/01_authentication.md)
