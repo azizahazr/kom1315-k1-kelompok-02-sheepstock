@@ -143,6 +143,7 @@ npm run build
 
 - **Laporan Teknis Akhir:** `docs/Laporan Akhir Desain Keamanan Sistem SheepStock.pdf`
 - **Slide Presentasi:** `docs/PPT_KELOMPOK2_KOM1315.pdf`
+- **Video Demo:** `https://youtu.be/sK_nCK1jOsc`
 - **Dokumentasi Modul Keamanan:**
   - [`docs/01_authentication.md`](docs/01_authentication.md)
   - [`docs/03_cryptography_key_management.md`](docs/03_cryptography_key_management.md)
